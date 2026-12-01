@@ -1,0 +1,76 @@
+# 可重用的 Dependabot auto-merge（給其他 repo 用 `uses:` 呼叫）
+#
+# 規則：
+#   - 開發依賴（devDependencies）的 patch / minor → 開啟 auto-merge，CI 全綠就自動合併
+#   - GitHub Actions 的 patch / minor            → 同上
+#   - major 更新，或 production 依賴             → 不動，留給人工 review 後手動 merge
+#
+# 注意：用 GITHUB_TOKEN 開啟的 auto-merge，合併後「不會」觸發 main 上的 workflow。
+# 如果 merge 到 main 後需要跑其他 workflow，請在呼叫端的 repo 設定 AUTOMERGE_TOKEN
+# （fine-grained PAT，權限：Contents 和 Pull requests 讀寫），並放進 Dependabot secrets。
+
+name: dependabot-automerge
+
+on:
+  workflow_call:
+    inputs:
+      merge-method:
+        description: squash、merge 或 rebase
+        type: string
+        default: squash
+    secrets:
+      AUTOMERGE_TOKEN:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  automerge:
+    name: dependabot-automerge
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 讀取 Dependabot metadata
+        id: meta
+        uses: dependabot/fetch-metadata@v3
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 判斷是否可以自動合併
+        id: decide
+        env:
+          DEP_TYPE: ${{ steps.meta.outputs.dependency-type }}
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          ECOSYSTEM: ${{ steps.meta.outputs.package-ecosystem }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          auto=false
+          if [ "$UPDATE_TYPE" != "version-update:semver-major" ]; then
+            if [ "$DEP_TYPE" = "direct:development" ] || [ "$ECOSYSTEM" = "github_actions" ]; then
+              auto=true
+            fi
+          fi
+          echo "auto=$auto" >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### Dependabot PR"
+            echo ""
+            echo "- 套件：\`$DEPS\`"
+            echo "- 依賴類型：\`$DEP_TYPE\`（$ECOSYSTEM）"
+            echo "- 更新類型：\`$UPDATE_TYPE\`"
+            if [ "$auto" = "true" ]; then
+              echo "- 結果：✅ 已開啟 auto-merge，CI 全綠會自動合併"
+            else
+              echo "- 結果：👀 需要人工 review（major 更新或 production 依賴）"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 開啟 auto-merge
+        if: steps.decide.outputs.auto == 'true'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.AUTOMERGE_TOKEN || secrets.GITHUB_TOKEN }}
+          METHOD: ${{ inputs.merge-method }}
+        run: gh pr merge --auto "--$METHOD" "$PR_URL"

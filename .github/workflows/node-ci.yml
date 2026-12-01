@@ -1,0 +1,249 @@
+# 可重用的 Node.js CI（給其他 repo 用 `uses:` 呼叫）
+#
+# 依專案內容自動決定要跑哪些 job：
+#   - check     每個專案都跑：npm run check、openspec validate（有 openspec/ 才跑）、npm audit
+#   - db        package.json 有 "check:db" 才跑，會啟動 Postgres
+#   - e2e       package.json 有 "test:e2e" 才跑；side 只跑 @smoke，production 跑全部
+#   - security  Semgrep，每個專案都跑（PR 時只看新增的問題）
+#   - codeql    只在 production + public repo 跑
+#
+# 嚴格程度（tier）讀 package.json 的 "qa": { "tier": "side" | "production" }，沒寫就當 side。
+
+name: node-ci
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Node.js 版本
+        type: string
+        default: "22"
+      postgres-version:
+        description: db / e2e job 使用的 Postgres 版本
+        type: string
+        default: "17"
+
+permissions:
+  contents: read
+
+jobs:
+  detect:
+    name: detect
+    runs-on: ubuntu-latest
+    outputs:
+      tier: ${{ steps.detect.outputs.tier }}
+      db: ${{ steps.detect.outputs.db }}
+      e2e: ${{ steps.detect.outputs.e2e }}
+      openspec: ${{ steps.detect.outputs.openspec }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: 偵測專案內容
+        id: detect
+        run: |
+          node <<'EOF'
+          const fs = require('fs');
+
+          if (!fs.existsSync('package.json')) {
+            console.log('::error::找不到 package.json');
+            process.exit(1);
+          }
+
+          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+          const scripts = pkg.scripts ?? {};
+
+          if (!scripts.check) {
+            console.log('::error::package.json 缺少 "check" script，每個專案都必須提供');
+            process.exit(1);
+          }
+
+          const result = {
+            tier: pkg.qa?.tier === 'production' ? 'production' : 'side',
+            db: Boolean(scripts['check:db']),
+            e2e: Boolean(scripts['test:e2e']),
+            openspec: fs.existsSync('openspec'),
+          };
+
+          const output = Object.entries(result).map(([k, v]) => `${k}=${v}`).join('\n');
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, output + '\n');
+
+          const yes = (v) => (v ? '✅ 會跑' : '⏭️ 跳過');
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, [
+            '### detect 結果',
+            '',
+            '| 項目 | 結果 |',
+            '|---|---|',
+            `| tier | \`${result.tier}\` |`,
+            `| db（check:db） | ${yes(result.db)} |`,
+            `| e2e（test:e2e） | ${yes(result.e2e)} |`,
+            `| openspec validate（openspec/） | ${yes(result.openspec)} |`,
+            '',
+          ].join('\n'));
+
+          console.log(result);
+          EOF
+
+  check:
+    name: check
+    needs: detect
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: npm run check
+        run: npm run check
+
+      - name: openspec validate
+        if: needs.detect.outputs.openspec == 'true'
+        run: npx --yes -p @fission-ai/openspec openspec validate --all --strict --no-interactive
+
+      - name: npm audit（只擋 high 以上、只看 production 依賴）
+        run: npm audit --audit-level=high --omit=dev
+
+  db:
+    name: db
+    needs: detect
+    if: needs.detect.outputs.db == 'true'
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:${{ inputs.postgres-version }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/app_test
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: app_test
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: npm run check:db
+        run: npm run check:db
+
+  e2e:
+    name: e2e
+    needs: [detect, check]
+    if: needs.detect.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    services:
+      # 專案有 check:db 才啟動 Postgres；image 為空字串時 GitHub 會略過這個 service
+      postgres:
+        image: ${{ needs.detect.outputs.db == 'true' && format('postgres:{0}', inputs.postgres-version) || '' }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CI: "true"
+      DATABASE_URL: postgres://postgres:postgres@localhost:5432/app_test
+      DB_HOST: localhost
+      DB_PORT: "5432"
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: app_test
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - run: npm ci
+
+      - name: 安裝 Playwright 瀏覽器
+        run: npx playwright install --with-deps chromium
+
+      - name: 跑 e2e（side 只跑 @smoke）
+        env:
+          TIER: ${{ needs.detect.outputs.tier }}
+        run: |
+          if [ "$TIER" = "production" ]; then
+            npm run test:e2e
+          else
+            npm run test:e2e -- --grep @smoke --pass-with-no-tests
+          fi
+
+      - name: 上傳失敗證據
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report
+            test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+  security:
+    name: security
+    runs-on: ubuntu-latest
+    container: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Semgrep
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          if [ -n "$BASE_SHA" ]; then
+            # PR：只回報這次新增的問題
+            semgrep scan --config p/default --error --metrics off --baseline-commit "$BASE_SHA"
+          else
+            semgrep scan --config p/default --error --metrics off
+          fi
+
+  codeql:
+    name: codeql
+    needs: detect
+    if: needs.detect.outputs.tier == 'production' && github.event.repository.visibility == 'public'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@v4
