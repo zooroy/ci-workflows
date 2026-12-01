@@ -1,0 +1,10 @@
+# 這個 repo 自己的依賴更新：每月檢查一次 workflow 裡用到的 actions 版本
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
