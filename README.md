@@ -29,7 +29,7 @@ detect ─┬─ check ──── e2e
 | `detect` | 每次 | 讀 `package.json` 和專案資料夾，決定下面要跑哪些 job |
 | `check` | 每次（必備） | `npm run check`；有 `openspec/` 才跑 `openspec validate`；`npm audit`（只擋 high、只看 production 依賴） |
 | `db` | 有 `check:db` script | 啟動 Postgres，跑 `npm run check:db` |
-| `e2e` | 有 `test:e2e` script | Playwright。side 只跑 `@smoke`，production 跑全部；失敗才上傳報告。專案也有 `check:db` 時會一起啟動 Postgres |
+| `e2e` | 有 `test:e2e` script | Playwright。side 只跑 `@smoke`、失敗才上傳報告（保留 7 天）；production 跑全部、一律上傳報告（保留 30 天）並寫入 Job Summary。專案也有 `check:db` 時會一起啟動 Postgres |
 | `security` | 每次 | Semgrep。PR 時只回報這次新增的問題 |
 | `codeql` | production **且** public repo | CodeQL（private repo 需要付費方案，所以不跑） |
 
