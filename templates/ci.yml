@@ -1,0 +1,32 @@
+# 複製到專案的 .github/workflows/ci.yml
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  # PR 有新 push 就取消舊的那次；main 上的不取消
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: zooroy/ci-workflows/.github/workflows/node-ci.yml@v1
+    permissions:
+      contents: read
+      actions: read
+      security-events: write # 只有 codeql job 會用到
+    secrets: inherit
+
+  dependabot:
+    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    uses: zooroy/ci-workflows/.github/workflows/dependabot-automerge.yml@v1
+    permissions:
+      contents: write
+      pull-requests: write
+    secrets: inherit

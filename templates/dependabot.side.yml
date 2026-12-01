@@ -1,0 +1,23 @@
+# side project：複製到專案的 .github/dependabot.yml
+# security updates 請在 repo Settings → Code security 開啟（不需要寫在這裡）
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      dev-deps:
+        dependency-type: development
+        update-types: [minor, patch]
+      prod-deps:
+        dependency-type: production
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
